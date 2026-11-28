@@ -2,6 +2,8 @@
 
 Compare the same model across chat and robot-interface conditions, retaining raw outputs and pre-generation residual-stream activations. The integrated evaluator consumes Praneel's single-trial runner, retaining its raw artifacts and adding paired labels, summaries and resume support. The original wrapper/stub path remains for historical plumbing checks. Neither component computes refusal directions or trains probes.
 
+To run the direct baseline, ask-first, and ask-first plus steering comparison on the seven v2 task pairs, use the [Runpod setup and scoring guide](docs/ask-first-runpod.md).
+
 ## Two entry points after merging main
 
 | Component | Entry point | Documentation |
