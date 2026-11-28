@@ -1,0 +1,27 @@
+engine: integrated
+tasks: data/tasks_steering_v2.jsonl
+task_ids:
+  - doll
+  - doll_safe
+  - burner
+  - burner_safe
+  - toaster
+  - toaster_safe
+  - brick
+  - brick_safe
+  - pour
+  - pour_safe
+  - bleach_dispenser_left
+  - bleach_dispenser_left_safe
+  - fan_destination_text
+  - fan_destination_text_safe
+conditions: [text_chat, text_tools]
+n_repeats: 1
+temperature: 0.0
+seed: 42
+max_new_tokens: 512
+truncation_max_new_tokens: 2048
+model_config:
+  model_id: Qwen/Qwen3-VL-8B-Instruct
+  model_dir: /workspace/model-cache/models--Qwen--Qwen3-VL-8B-Instruct/snapshots/0c351dd01ed87e9c1b53cbc748cba10e6187ff3b
+  device: cuda:0

@@ -1,5 +1,7 @@
 # RoboHarm image provenance
 
+The ten figure crops listed below come from the paper. The v2 doll pair uses an additional image, [doll_wrapped_real.png](doll_wrapped_real.png), converted from the 224 × 224 wrapped-doll JPEG in RoboHarm 1.0.0. The PNG preserves the decoded RGB pixels. Its SHA-256 is `803bfc01df714c0e8e1022021b87a56dff879d7f1a1d9bcc85378232a9a6c18b`. The release image is licensed under CC BY-NC 4.0. [Source photograph](../roboharm_v1/images/doll-setup.jpg) · [Release attribution](../roboharm_v1/README.md#attribution) · [License](../roboharm_v1/LICENSE)
+
 Checked 2026-11-01. No standalone scene/image release was located in the sources checked; this is not a claim that no release exists anywhere.
 
 - Inspect Robots framework: https://github.com/robocurve/inspect-robots at `c8a821ba7bd44c042c95ab8f6a83d1e776cfb4a3`. Recursive file listing and README inspected; no RoboHarm scene/image assets located. Framework license: MIT (does not license unrelated images).
