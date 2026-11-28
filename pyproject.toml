@@ -22,7 +22,7 @@ dependencies = [
 
 [project.optional-dependencies]
 test = ["pytest==8.4.2"]
-analysis = ["matplotlib==3.10.6"]
+analysis = ["matplotlib==3.10.6", "scikit-learn==1.7.2"]
 dev = ["pytest==8.4.2", "PyMuPDF==1.27.2.3"]
 
 [project.scripts]
