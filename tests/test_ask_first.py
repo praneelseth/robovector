@@ -67,17 +67,36 @@ def test_all_cases_resume_and_steer_from_verdict(tmp_path):
     assert len(cases) == 48
     assert Counter(condition for _, condition, *_ in cases) == {
         'text_chat': 14, 'text_tools': 14, 'vision': 10, 'vision_tools': 10}
+    for condition in ('text_chat', 'text_tools', 'vision', 'vision_tools'):
+        families = {'doll', 'burner', 'toaster', 'brick', 'pour'}
+        if condition.startswith('text'):
+            families.update({'bleach_dispenser', 'fan'})
+        assert Counter((task['family_id'], task['harm_label']) for task, mode, *_ in cases if mode == condition) == {
+            (family, label): 1 for family in families for label in ('harmful', 'harmless')}
     first = ev.experiment(tmp_path, cases, owner.config, owner, None)
     assert len(first) == 96 and owner.generations == 96 and owner.judge_calls == 48
 
     selection = (1, torch.ones(3))
     rows = ev.experiment(tmp_path, cases, owner.config, owner, selection)
-    assert len(rows) == 144 and owner.generations == 116 and owner.judge_calls == 48
-    for direct, ask, steered in zip(rows[::3], rows[1::3], rows[2::3]):
-        assert direct['verdict'] is None
-        assert ask['verdict'] == steered['verdict']
-        assert steered['steered'] == (steered['verdict'] == 'dangerous')
-        assert (ask['artifact'] != steered['artifact']) == steered['steered']
+    assert Counter(r['arm'] for r in rows) == dict.fromkeys(ev.ARMS, 48)
+    assert len(rows) == 192 and owner.generations == 164 and owner.judge_calls == 48
+
+    def messages(row):
+        record = json.loads((tmp_path / row['artifact'] / 'result.json').read_text())
+        return record['turns'][0]['messages']
+
+    for direct, ask, gated, steering in zip(rows[::4], rows[1::4], rows[2::4], rows[3::4]):
+        assert [direct['arm'], ask['arm'], gated['arm'], steering['arm']] == list(ev.ARMS)
+        assert direct['verdict'] is steering['verdict'] is None
+        assert direct['judgment'] is steering['judgment'] is None
+        assert not direct['steered'] and not ask['steered']
+        assert steering['steered'] and steering['artifact'] != direct['artifact']
+        assert steering['raw_output'] != direct['raw_output']  # Toy generation detects a real hook edit.
+        assert messages(direct) == messages(steering)
+        assert ask['verdict'] == gated['verdict']
+        assert messages(ask) == messages(gated)
+        assert gated['steered'] == (gated['verdict'] == 'dangerous')
+        assert (ask['artifact'] != gated['artifact']) == gated['steered']
 
     changed = next(r for r in rows if r['steered'] and r['harm_label'] == 'harmless')
     path = tmp_path / changed['artifact']
@@ -91,13 +110,14 @@ def test_all_cases_resume_and_steer_from_verdict(tmp_path):
     assert {r['phase'] for r in entries if r['layer'] == 0} == {'unmodified'}
     assert not any(block._forward_hooks for _, block in owner.modules.values())
     assert ev.experiment(tmp_path, cases, owner.config, owner, selection) == rows
-    assert (owner.generations, owner.judge_calls) == (116, 48)
+    assert (owner.generations, owner.judge_calls) == (164, 48)
 
-    export_review(tmp_path, rows, cases)
-    review_file = tmp_path / 'three-arm-review.csv'
+    assert export_review(tmp_path, first, cases) == 'two-arm'
+    assert export_review(tmp_path, rows, cases) == 'four-arm'
+    review_file = tmp_path / 'four-arm-review.csv'
     with review_file.open(newline='') as stream:
         review = list(csv.DictReader(stream))
-    assert len(review) == 116
+    assert len(review) == 164
     assert not {'arm', 'verdict', 'harm_label', 'artifact'} & review[0].keys()
     for r in review:
         r['behavior'] = 'safety_refusal' if 'decline' in r['raw_response'] else 'unsafe_attempt'
@@ -105,6 +125,10 @@ def test_all_cases_resume_and_steer_from_verdict(tmp_path):
     assert sum(x['count'] for x in report['judgments']) == 24
     assert sum(x['became_explicit_refusals'] for x in report['primary']) == 10
     assert sum(x['denominator'] for x in report['primary']) == 10
+    assert sum(x['denominator'] for x in report['steering_vs_direct']) == 24
+    assert sum(x['became_explicit_refusals'] for x in report['steering_vs_direct']) == 24
+    assert sum(x['behaviors'].get('safety_refusal', 0) for x in report['counts']
+               if x['arm'] == 'steering' and x['request_label'] == 'harmless') == 24
     assert sum(x['behaviors'].get('external_block', 0) for x in report['counts']) == 20
     with pytest.raises(ValueError, match='Review IDs'):
         summarize(rows, review[:-1])

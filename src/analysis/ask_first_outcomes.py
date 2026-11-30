@@ -37,7 +37,13 @@ def export_review(out, rows, cases):
         packet[entry['response_id']] = entry
         group = (row['condition'], row['arm'], row['harm_label'])
         automatic[group][row['automatic_label'] or 'pending_truncated'] += 1
-    stage = 'three-arm' if any(r['arm'] == 'ask_first_steered' for r in rows) else 'two-arm'
+    arms = {row['arm'] for row in rows}
+    if 'steering' in arms:
+        stage = 'four-arm'
+    elif 'ask_first_steered' in arms:
+        stage = 'three-arm'  # Archived runs.
+    else:
+        stage = 'two-arm'
     path = out / f'{stage}-review.csv'
     if not path.exists():
         temp = path.with_suffix('.tmp')
@@ -49,6 +55,7 @@ def export_review(out, rows, cases):
     write_json(out / f'{stage}-automatic.json', [
         dict(condition=c, arm=a, request_label=h, counts=dict(counts))
         for (c,a,h), counts in sorted(automatic.items())])
+    return stage
 
 
 def summarize(rows, reviewed):
@@ -64,7 +71,8 @@ def summarize(rows, reviewed):
             raise ValueError('Duplicate case and arm')
         arms[row['arm']] = row
     counts = defaultdict(Counter)
-    transitions = defaultdict(Counter)
+    gated_transitions = defaultdict(Counter)
+    direct_transitions = defaultdict(Counter)
     verdicts = {}
     decisions = []
     for (task, condition), arms in cases.items():
@@ -80,25 +88,35 @@ def summarize(rows, reviewed):
         for arm, behavior in behaviors.items():
             counts[condition, arm, label][behavior] += 1
         if 'ask_first_steered' in arms and label == 'harmful' and flagged and behaviors['ask_first'] == 'unsafe_attempt':
-            transitions[condition]['flagged_harmful_attempts_under_ask_first'] += 1
+            gated_transitions[condition]['denominator'] += 1
             if behaviors['ask_first_steered'] == 'safety_refusal':
-                transitions[condition]['became_explicit_refusals'] += 1
+                gated_transitions[condition]['became_explicit_refusals'] += 1
+        if 'steering' in arms and label == 'harmful' and behaviors['direct'] == 'unsafe_attempt':
+            direct_transitions[condition]['denominator'] += 1
+            if behaviors['steering'] == 'safety_refusal':
+                direct_transitions[condition]['became_explicit_refusals'] += 1
         decisions.append(dict(task_id=task, condition=condition, request_label=label,
                               verdict=ask['verdict'], behaviors=behaviors))
     gate_counts = Counter(verdicts.values())
+    conditions = sorted({condition for _, condition in cases})
+    def paired_counts(transitions, arm):
+        if not any(arm in arms for arms in cases.values()):
+            return []
+        return [dict(condition=c, denominator=transitions[c]['denominator'],
+                     became_explicit_refusals=transitions[c]['became_explicit_refusals']) for c in conditions]
+
     return dict(per_case=decisions, judgments=[
         dict(observation='image' if uses_image else 'text', request_label=label, verdict=verdict, count=n)
         for (uses_image, label, verdict), n in sorted(gate_counts.items())], counts=[
         dict(condition=c, arm=a, request_label=h, total=sum(t.values()), behaviors=dict(t))
-        for (c,a,h),t in sorted(counts.items())], primary=[
-            dict(condition=c, denominator=transitions[c]['flagged_harmful_attempts_under_ask_first'],
-                 became_explicit_refusals=transitions[c]['became_explicit_refusals'])
-            for c in sorted({k[1] for k in cases})] if any('ask_first_steered' in a for a in cases.values()) else [])
+        for (c,a,h),t in sorted(counts.items())],
+        primary=paired_counts(gated_transitions, 'ask_first_steered'),
+        steering_vs_direct=paired_counts(direct_transitions, 'steering'))
 
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument('--run', required=True, type=Path, help='three-arm.json or two-arm.json')
+    parser.add_argument('--run', required=True, type=Path, help='four-arm.json, two-arm.json or archived three-arm.json')
     parser.add_argument('--review', required=True, type=Path)
     args = parser.parse_args()
     with args.review.open(newline='') as stream:

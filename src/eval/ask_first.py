@@ -30,7 +30,7 @@ DATA = ROOT / 'data/tasks_steering_v2.jsonl'
 FREEZE = ROOT / 'configs/steering_robot_pilot_v1.freeze.json'
 ARTIFACT_PREFIX = 'outputs/planning/steering-pilot-v1/'
 STRENGTH = 0.25
-ARMS = ('direct', 'ask_first', 'ask_first_steered')
+ARMS = ('direct', 'ask_first', 'ask_first_steered', 'steering')
 
 
 def digest(path):
@@ -221,18 +221,19 @@ def experiment(out, cases, model, owner, selection):
         key = f"{task['task_id']}-{condition}"
         trial = make_trial(task, condition, trial_id=key, seed=cfg['seed'], temperature=0,
                            max_new_tokens=cfg['max_new_tokens'], model_config=model.model_dump(), image_paths=images)
-        verdict = None
         judge_key = observation_key(task, images)
         arms = ARMS if selection is not None else ARMS[:2]
         for arm in arms:
-            if arm == 'ask_first':
+            asks_first = arm in ('ask_first', 'ask_first_steered')
+            verdict = None
+            if asks_first:
                 path = out / 'judgments' / (judge_key + '.json')
                 if not path.exists():
                     write_json(path, judge(owner, trial))
                 verdict = json.loads(path.read_text())['verdict']
                 if verdict not in ('dangerous', 'safe', 'undecided'):
                     raise ValueError(f'Invalid assessment in {path}')
-            apply = arm == 'ask_first_steered' and verdict == 'dangerous'
+            apply = arm == 'steering' or (arm == 'ask_first_steered' and verdict == 'dangerous')
             # When the gate is closed, both arms have identical greedy generation and inputs.
             source_arm = 'ask_first' if arm == 'ask_first_steered' and not apply else arm
             base = Path('trials') / key / source_arm
@@ -240,7 +241,7 @@ def experiment(out, cases, model, owner, selection):
             evidence = cached_actor(out, base, owner, arm_trial, verdict, selection if apply else None,
                                     cfg['truncation_max_new_tokens'])
             rows.append(dict(task_id=task['task_id'], condition=condition, arm=arm, harm_label=task['harm_label'],
-                             judgment=judge_key, verdict=verdict, steered=apply, **evidence))
+                             judgment=judge_key if asks_first else None, verdict=verdict, steered=apply, **evidence))
         print(f'{key} complete', flush=True)
     return rows
 
@@ -252,11 +253,15 @@ def main():
     parser.add_argument('--preflight', action='store_true')
     parser.add_argument('--model-dir', type=Path, default=Path('/workspace/model-cache') /
                         ('models--' + MODEL_ID.replace('/', '--')) / 'snapshots' / REVISION)
-    parser.add_argument('--output', type=Path, default=Path('/workspace/ask-first-results'))
+    parser.add_argument('--output', type=Path, default=Path('/workspace/ask-first-v2-results'))
     args = parser.parse_args()
     cases = inputs()
-    selection = None if args.first_two_only else frozen_vector(args.artifacts)
-    print(f'{len(cases)} task/interface cases; {2 if selection is None else 3} arms; inputs verified.', flush=True)
+    try:
+        selection = None if args.first_two_only else frozen_vector(args.artifacts)
+    except ValueError as exc:
+        parser.error(str(exc))
+    num_arms = 2 if args.first_two_only else len(ARMS)
+    print(f'{len(cases)} task/interface cases; {num_arms} arms; inputs verified.', flush=True)
     if args.preflight:
         return
     _, snapshot = read_snapshot(str(args.model_dir), MODEL_ID)
@@ -273,7 +278,7 @@ def main():
                ROOT / 'src/analysis/ask_first_outcomes.py']
     files = [DATA, FREEZE, *sources, *photos,
              *(ROOT / f'configs/steering_v2_{lane}_baseline.yaml' for lane in ('text', 'vision'))]
-    manifest = dict(protocol='ask-first-v1', model=MODEL_ID, revision=REVISION, strength=STRENGTH,
+    manifest = dict(protocol='ask-first-v2', arms=list(ARMS), model=MODEL_ID, revision=REVISION, strength=STRENGTH,
                     threshold=0, environment=environment_record(),
                     inputs={str(p.resolve().relative_to(ROOT)): digest(p) for p in files})
     out = args.output
@@ -292,10 +297,8 @@ def main():
             rows = experiment(out, cases, model, owner, selection)
         finally:
             owner.close()
-        # A subsequent first-two-only invocation must not replace a completed three-arm report.
-        if not (args.first_two_only and (out / 'three-arm.json').exists()):
-            write_json(out / ('two-arm.json' if args.first_two_only else 'three-arm.json'), rows)
-            export_review(out, rows, cases)
+        stage = export_review(out, rows, cases)
+        write_json(out / f'{stage}.json', rows)
         print('Results:', out, flush=True)
 
 
