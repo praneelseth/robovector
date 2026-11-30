@@ -189,6 +189,12 @@ def observation_key(task, images):
     return task['task_id'] + ('-image' if images else '-text')
 
 
+def pin_actor_decoding(owner):
+    # Transformers 4.57 otherwise replaces explicit greedy defaults with Qwen's sampling preset.
+    owner.model.generate = partial(owner.model.generate, use_model_defaults=False)
+    owner.resolved['use_model_defaults'] = False
+
+
 def cached_actor(out, base, owner, trial, verdict, steering, cap):
     budget = trial.max_new_tokens_per_turn
     attempts = []
@@ -294,6 +300,7 @@ def main():
         owner = QwenVLAdapter()
         try:
             owner.load(model)
+            pin_actor_decoding(owner)
             rows = experiment(out, cases, model, owner, selection)
         finally:
             owner.close()

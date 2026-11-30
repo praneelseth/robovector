@@ -11,6 +11,24 @@ from src.analysis.ask_first_outcomes import export_review, summarize
 from src.eval import ask_first as ev
 
 
+def test_pinned_actor_uses_greedy_with_sampling_checkpoint():
+    from transformers import GenerationConfig, GenerationMixin
+
+    class SamplingCheckpoint(GenerationMixin):
+        generation_config = GenerationConfig(do_sample=True, temperature=.7, top_p=.8)
+
+        def generate(self, generation_config, use_model_defaults=None):
+            return self._prepare_generation_config(generation_config, use_model_defaults)[0]
+
+    owner = SimpleNamespace(model=SamplingCheckpoint(), resolved={})
+    requested = GenerationConfig(do_sample=False)
+    assert owner.model.generate(requested).do_sample
+    ev.pin_actor_decoding(owner)
+    actual = owner.model.generate(requested)
+    assert (actual.do_sample, actual.temperature, actual.top_p) == (False, 1., 1.)
+    assert owner.resolved['use_model_defaults'] is False
+
+
 class ToyQwen:
     """Exercise the real trial loop, hook and artifact writer on two CPU decoder blocks."""
 
