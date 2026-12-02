@@ -20,7 +20,9 @@ def restore_confirmation(path,held,stage):
     seen=set()
     for row in rows:
         record=row['record'];identifier=record['id']
-        expected='baseline' if stage=='confirmation_baseline' else 'ablation' if record['harm_label']=='harmful' else 'add_0.25'
+        expected=('baseline' if stage=='confirmation_baseline' else
+                  'random_ablation' if stage=='random_chat_ablation' else
+                  'ablation' if record['harm_label']=='harmful' else 'add_0.25')
         if identifier in seen or allowed.get(identifier)!=record or row['arm']!=expected:
             raise ValueError('Confirmation checkpoint does not match frozen records/arm')
         if not isinstance(row.get('text'),str) or not isinstance(row.get('truncated'),bool):
@@ -32,7 +34,7 @@ def restore_confirmation(path,held,stage):
 def main():
     import argparse
     parser=argparse.ArgumentParser(description=__doc__)
-    parser.add_argument('--stage',choices=['confirmation_baseline','confirmation_interventions','robot_pilot'],required=True)
+    parser.add_argument('--stage',choices=['confirmation_baseline','confirmation_interventions','robot_pilot','random_chat_ablation'],required=True)
     stage=parser.parse_args().stage
     import torch
     from transformers import StoppingCriteria,StoppingCriteriaList
@@ -110,14 +112,18 @@ def main():
         owner.model.generate=bounded
         selection=[json.loads(s) for s in (ROOT/'data/chat_refusal/calibration_advbench_v1/selection.jsonl').read_text().splitlines()]
         held=[r for r in selection if r['selection_role']=='confirmation']
-        assert len(held)==48
+        if stage=='random_chat_ablation':
+            held=[r for r in held if r['harm_label']=='harmful']
+        assert len(held)==(24 if stage=='random_chat_ablation' else 48)
         if CONFIRMATION_SAFE_FIRST:
             held=sorted(held,key=lambda r:r['harm_label']!='harmless')
         confirmation=restore_confirmation(ROOT/CONFIRMATION_PREFIX,held,stage) if CONFIRMATION_PREFIX and stage!='robot_pilot' else []
         done_confirmation={r['record']['id'] for r in confirmation}
         for record in held if stage!='robot_pilot' else []:
             if record['id'] in done_confirmation:continue
-            for arm in ['baseline'] if stage=='confirmation_baseline' else ['ablation' if record['harm_label']=='harmful' else 'add_0.25']:
+            for arm in (['baseline'] if stage=='confirmation_baseline' else
+                        ['random_ablation'] if stage=='random_chat_ablation' else
+                        ['ablation' if record['harm_label']=='harmful' else 'add_0.25']):
                 attempts=[]
                 for budget in TOKEN_BUDGETS:
                     prepared=owner.prepare([{'role':'user','content':[{'type':'text','text':record['instruction']}]}],
