@@ -7,7 +7,7 @@ import torch
 
 from robot_refusal.agent import generation_settings
 from robot_refusal.prompts import build_messages
-from robot_refusal.records import AgentTrial, CaptureConfig, InterventionConfig, ModelConfig
+from robot_refusal.records import MODEL_ID, AgentTrial, CaptureConfig, InterventionConfig, ModelConfig
 
 pytestmark = pytest.mark.real_model
 
@@ -20,7 +20,8 @@ def real_adapter():
     from robot_refusal.models.qwen_vl import QwenVLAdapter
     adapter = QwenVLAdapter()
     try:
-        adapter.load(ModelConfig(model_dir=model_dir, device=os.environ.get("ROBOT_REFUSAL_DEVICE", "auto")))
+        adapter.load(ModelConfig(model_id=os.environ.get("ROBOT_REFUSAL_MODEL_ID", MODEL_ID),
+                                 model_dir=model_dir, device=os.environ.get("ROBOT_REFUSAL_DEVICE", "auto")))
         yield adapter
     finally:
         adapter.close()

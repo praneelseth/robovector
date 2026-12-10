@@ -93,3 +93,14 @@ def test_activation_files_reject_wrong_shape_and_nonfinite_values(tmp_path, bad)
     with pytest.raises(ValueError):
         load_activations([{"activation_path": "/workspace/results/activation.pt"}],
                          tmp_path / "results.jsonl", tmp_path)
+
+
+def test_32b_analysis_uses_model_identity_for_shape(tmp_path):
+    from robot_refusal.records import MODEL_ID, MODEL_ID_32B
+
+    path = tmp_path / 'capture.pt'
+    torch.save(torch.ones(64, 5120), path)
+    row = dict(model=MODEL_ID_32B, activation_path=str(path))
+    assert load_activations([row], tmp_path / 'rows.jsonl').shape == (1, 64, 5120)
+    with pytest.raises(ValueError, match='one supported checkpoint'):
+        load_activations([row, {**row, 'model': MODEL_ID}], tmp_path / 'rows.jsonl')

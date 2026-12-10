@@ -223,7 +223,7 @@ def run(inputs, frozen_path, snapshot, output):
     try:
         with torch.inference_mode():
             vectors, acts, contrasts = fit(adapter, tok, [r for r in rows if r['split']=='fit'], frozen)
-            assert all(t.shape==(2,256,4096) and t.isfinite().all() for t in acts.values())
+            assert all(t.shape==(2,256,adapter.hidden_size) and t.isfinite().all() for t in acts.values())
             assert all(torch.allclose(t.norm(), frozen.norm()) for t in vectors.values())
             torch.save(acts, output/'calibration_activations.pt')
             torch.save({'applied':vectors, 'raw_contrasts':contrasts}, output/'candidate_vectors.pt')

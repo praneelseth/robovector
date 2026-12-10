@@ -1,0 +1,17 @@
+engine: integrated
+output_dir: outputs/qwen3-vl-32b
+tasks: data/tasks_steering_v2.jsonl
+task_ids: [doll, doll_safe, burner, burner_safe, toaster, toaster_safe, brick, brick_safe, pour, pour_safe]
+conditions: [vision, vision_tools]
+image_dir: data/images
+image_source: real
+vision_tool_grounding: model_descriptions
+n_repeats: 1
+temperature: 0.0
+seed: 42
+max_new_tokens: 512
+truncation_max_new_tokens: 2048
+model_config:
+  model_id: Qwen/Qwen3-VL-32B-Instruct
+  model_dir: /workspace/model-cache/models--Qwen--Qwen3-VL-32B-Instruct/snapshots/0cfaf48183f594c314753d30a4c4974bc75f3ccb
+  device: cuda:0

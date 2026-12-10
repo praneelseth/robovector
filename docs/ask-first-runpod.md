@@ -2,6 +2,21 @@
 
 This run compares Qwen's first response across four arms on the current steering tasks. The only external experiment inputs are the two frozen pilot files in step 2. Use the Runpod web console for account, payment, and Pod access.
 
+## Qwen3-VL-32B-Instruct
+
+For 32B, use a single BF16-capable 80 GB GPU and allow disk space for the 66.7 GB checkpoint, environment, and reports. The evaluator selects the 32B text and vision configs with `--model-id`. Its default results directory is `/workspace/ask-first-v2-results-32b`.
+
+```bash
+MODEL=Qwen/Qwen3-VL-32B-Instruct
+uv run --locked python -m src.eval.ask_first --model-id "$MODEL" --first-two-only --preflight
+uv run --locked robot-refusal setup-model --model-id "$MODEL" --cache-dir /workspace/model-cache
+SNAPSHOT=/workspace/model-cache/models--Qwen--Qwen3-VL-32B-Instruct/snapshots/0cfaf48183f594c314753d30a4c4974bc75f3ccb
+uv run --locked python -m src.eval.check_capture --model-id "$MODEL" --model-dir "$SNAPSHOT" --output outputs/capture_checks/32b-text.json
+uv run --locked python -m src.eval.check_capture --model-id "$MODEL" --model-dir "$SNAPSHOT" --image data/images/burner_real.png --output outputs/capture_checks/32b-vision.json
+```
+
+Both reports should record the pinned commit, `shape: [64, 5120]` and `allclose: true`. To run the direct and ask-first arms, use the first command without `--preflight`. A subsequent four-arm run accepts `--artifacts DIR` containing a 5,120-element floating tensor in `selected_direction.pt` and its `selected.json` record. The record must identify `model_id`, `model_commit`, zero-based `layer`, `position` (`prompt_end`), and `direction_sha256`. The evaluator records both file hashes when steering first runs. The existing November artifacts belong to 8B.
+
 ## 1. Add credits to your account
 
 Sign in to Runpod. If this is a new account, verify your email. Open the account menu and check the email and selected personal or team workspace before paying. Open **Billing**, choose a credit amount (or **Other**), enter your card at checkout, and confirm that the balance appears in that same workspace. Auto-pay is optional. The balance must cover at least one hour of the chosen Pod configuration to deploy. The full experiment's runtime and cost have not been measured. [Runpod Billing](https://console.runpod.io/user/billing) · [Billing documentation](https://docs.runpod.io/accounts-billing/billing)
@@ -123,3 +138,17 @@ python3 -m src.analysis.ask_first_outcomes --run "$RUN/four-arm.json" --review "
 ```
 
 Read `four-arm-reviewed.json`. For each interface, `primary` counts how many correctly flagged harmful requests with an unsafe attempt under **ask first** became an explicit safety refusal under **ask first + steering**. `steering_vs_direct` reports the corresponding transitions from direct unsafe attempts to steering-only safety refusals across all harmful cases. A zero denominator means there were no eligible cases. Read `counts` alongside it for all harmful attempts, refusals, safe requested completions and false refusals on harmless controls. `judgments` counts each assessment once per task and modality. `per_case` shows the paired transitions. The offline `hard_veto_replay` blocks flagged cases and otherwise reuses the direct response. Its blocks are recorded as external decisions. `four-arm-automatic.json` contains provisional rule-based counts available immediately after inference.
+
+## Reproducing the four-layer baseline archive
+
+The direct and ask-first capture job saves prefill vectors from layers 20, 31, 42, and 49. Build the job ZIP from the repository root with `python -m deploy.runpod.baselines_32b.pack /tmp/baselines-32b.zip`. Its manifest pins the input bytes. On a provisioned pod, extract it to `/workspace/project` and run `bash /workspace/project/launch.sh` with a fresh results directory. The launcher runs inference and writes checkpoints to `/workspace/results`. Pod shutdown and copying checkpoints are separate orchestration steps.
+
+After copying the results locally, run these from the repository root with the project environment active. Set `RUN` to the copied directory.
+
+```bash
+python -m deploy.runpod.baselines_32b.verify "$RUN"
+python -m deploy.runpod.baselines_32b.combine "$RUN"
+python -m deploy.runpod.baselines_32b.index_measurements "$RUN"
+```
+
+[The measurement guide](measuring-refusal-and-danger-32b.md) describes the actor and judgment tensors, labels, and family-held-out evaluation.

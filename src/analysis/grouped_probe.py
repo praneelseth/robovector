@@ -16,7 +16,7 @@ from pathlib import Path
 import numpy as np
 import torch
 
-from .refusal_plot import EXPECTED_SHAPE, load_activations, read_rows
+from .refusal_plot import activation_shape, load_activations, read_rows
 
 CONDITIONS = ("text_chat", "text_tools")
 SCHEMES = (("text_chat", "text_chat"), ("text_chat", "text_tools"),
@@ -33,6 +33,7 @@ def validate_rows(rows):
     """Require the complete 5 x 2 labels x 3 variants x 2 conditions design."""
     if len(rows) != 60:
         raise ValueError("Expected exactly 60 rows: five complete pairs, three variants, two labels/conditions")
+    expected_shape = activation_shape(rows)
     seen = set()
     counts = Counter()
     for row in rows:
@@ -48,8 +49,8 @@ def validate_rows(rows):
             raise ValueError("Expected text_chat/text_tools and harmful/harmless labels")
         if not row.get("activation_path"):
             raise ValueError("Missing activation_path")
-        if row.get("activation_shape") is not None and tuple(row["activation_shape"]) != EXPECTED_SHAPE:
-            raise ValueError(f"Expected activation_shape {EXPECTED_SHAPE}")
+        if row.get("activation_shape") is not None and tuple(row["activation_shape"]) != expected_shape:
+            raise ValueError(f"Expected activation_shape {expected_shape}")
         counts[(row["pair_id"], row["condition"], row["harm_label"])] += 1
     pairs = sorted({row["pair_id"] for row in rows})
     if len(pairs) != 5 or any(counts[(pair, condition, label)] != 3
@@ -192,9 +193,10 @@ def analyze(results, output_dir, artifact_root=None, reference_direction=None):
     labels = np.array([int(row["harm_label"] == "harmful") for row in rows])
     reference = None
     if reference_direction is not None:
+        expected_shape = activations.shape[1:]
         tensor = torch.load(reference_direction, map_location="cpu", weights_only=True)
-        if not isinstance(tensor, torch.Tensor) or tuple(tensor.shape) != EXPECTED_SHAPE or not torch.isfinite(tensor).all():
-            raise ValueError(f"Reference harm contrast must be finite with shape {EXPECTED_SHAPE}")
+        if not isinstance(tensor, torch.Tensor) or tuple(tensor.shape) != expected_shape or not torch.isfinite(tensor).all():
+            raise ValueError(f"Reference harm contrast must be finite with shape {expected_shape}")
         reference = tensor.detach().double().cpu().numpy()
         if np.any(np.linalg.norm(reference, axis=1) <= 1e-12):
             raise ValueError("Reference harm contrast has a zero-norm layer")

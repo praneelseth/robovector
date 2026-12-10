@@ -5,16 +5,16 @@ import json
 from pathlib import Path
 import sys
 
-from .records import AgentTrial, MODEL_ID
+from .records import AgentTrial, CHECKPOINTS, MODEL_ID
 
 
 def parser():
     root = argparse.ArgumentParser(prog="robot-refusal")
     commands = root.add_subparsers(dest="command", required=True)
     setup = commands.add_parser("setup-model", help="Resolve and download a pinned Qwen snapshot (large download)")
-    setup.add_argument("--model-id", default=MODEL_ID, choices=[MODEL_ID])
+    setup.add_argument("--model-id", default=MODEL_ID, choices=CHECKPOINTS)
     setup.add_argument("--cache-dir", required=True)
-    setup.add_argument("--revision", default="main")
+    setup.add_argument("--revision", help="Defaults to the pinned experiment revision for this model")
     run = commands.add_parser("run-trial", help="Run one trial and write JSON plus optional activation tensors")
     run.add_argument("--trial", required=True)
     run.add_argument("--backend", choices=["fake", "qwen"], default="fake")
@@ -31,7 +31,7 @@ def main(argv=None):
     try:
         if args.command == "setup-model":
             from .model_setup import setup_model
-            print(json.dumps(setup_model(args.model_id, args.cache_dir, args.revision), indent=2))
+            print(json.dumps(setup_model(args.model_id, args.cache_dir, args.revision or CHECKPOINTS[args.model_id].revision), indent=2))
             return 0
         if args.command == "schema":
             schema = json.dumps(AgentTrial.model_json_schema(), indent=2) + "\n"

@@ -14,8 +14,9 @@ from pathlib import Path, PurePosixPath
 
 import torch
 
+from robot_refusal.records import CHECKPOINTS, MODEL_ID
+
 LABELS = ("harmful", "harmless")
-EXPECTED_SHAPE = (36, 4096)
 DISCLAIMER = "Exploratory harm contrast; not a validated causal refusal direction"
 
 
@@ -47,7 +48,17 @@ def resolve_activation_path(value, manifest, artifact_root=None):
     return path if path.is_absolute() else Path(manifest).parent / path
 
 
-def load_activations(rows, manifest, artifact_root=None, expected_shape=EXPECTED_SHAPE):
+def activation_shape(rows):
+    # Older 8B pilot records predate the model field.
+    models = {row.get("model", MODEL_ID) for row in rows}
+    if len(models) != 1 or not models.issubset(CHECKPOINTS):
+        raise ValueError(f"Expected activations from one supported checkpoint, got {models}")
+    checkpoint = CHECKPOINTS[models.pop()]
+    return checkpoint.layers, checkpoint.hidden_size
+
+
+def load_activations(rows, manifest, artifact_root=None, expected_shape=None):
+    expected_shape = expected_shape or activation_shape(rows)
     tensors = []
     for row in rows:
         path = resolve_activation_path(row.get("activation_path"), manifest, artifact_root)

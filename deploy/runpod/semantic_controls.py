@@ -70,7 +70,7 @@ def main():
                         attempts.append(dict(budget=budget,truncated=result.token_limit_reached,trial_path=str(folder/'result.json')))
                         if result.exceptions:raise ValueError('Runner error: '+str(result.exceptions))
                         hidden=stack_prompt_activations(result)
-                        if list(hidden.shape)!=[36,4096] or not torch.isfinite(hidden).all():raise ValueError('Capture shape')
+                        if list(hidden.shape)!=[len(owner.modules), owner.hidden_size] or not torch.isfinite(hidden).all():raise ValueError('Capture shape')
                         torch.save(hidden,folder/'prompt_layers.pt')
                         if result.token_limit_reached:continue
                         break

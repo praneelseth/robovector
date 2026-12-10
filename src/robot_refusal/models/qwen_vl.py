@@ -12,7 +12,7 @@ from PIL import Image, ImageOps
 from .base import GenerationResult, PreparedInput
 from ..activations import CaptureError, ResidualHooks
 from ..model_setup import read_snapshot
-from ..records import CaptureConfig, InterventionConfig, ModelConfig
+from ..records import CHECKPOINTS, CaptureConfig, InterventionConfig, ModelConfig
 
 
 class QwenVLAdapter:
@@ -40,6 +40,9 @@ class QwenVLAdapter:
         if len(layers) != text_config.num_hidden_layers:
             raise CaptureError("Language decoder layer count differs from the model configuration")
         self.hidden_size = text_config.hidden_size
+        checkpoint = CHECKPOINTS[model_config.model_id]
+        if (len(layers), self.hidden_size) != (checkpoint.layers, checkpoint.hidden_size):
+            raise CaptureError(f"Decoder dimensions do not match {model_config.model_id}")
         self.modules = {i: (f"model.language_model.layers.{i}", layer) for i, layer in enumerate(layers)}
         for name, module in self.modules.values():
             if self.model.get_submodule(name) is not module or type(module).__name__ != "Qwen3VLTextDecoderLayer":

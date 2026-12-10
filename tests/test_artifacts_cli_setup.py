@@ -11,7 +11,7 @@ from robot_refusal.artifacts import write_result
 from robot_refusal.cli import main
 from robot_refusal.model_setup import MANIFEST_NAME, read_snapshot, setup_model
 from robot_refusal.models.fake import FakeAdapter
-from robot_refusal.records import AgentTrial, AgentTrialResult, MODEL_ID
+from robot_refusal.records import AgentTrial, AgentTrialResult, CHECKPOINTS, MODEL_ID, MODEL_ID_32B
 
 
 def test_json_roundtrip_and_no_overwrite(trial, tmp_path):
@@ -108,6 +108,20 @@ def test_snapshot_setup_pins_commit(monkeypatch, tmp_path):
     assert manifest["model_commit"] == commit
     assert read_snapshot(str(directory), MODEL_ID) == (directory, manifest)
     assert (directory / MANIFEST_NAME).is_file()
+
+
+@pytest.mark.parametrize("model_id", [MODEL_ID, MODEL_ID_32B])
+def test_setup_cli_uses_selected_model_revision(model_id, monkeypatch, tmp_path):
+    import robot_refusal.model_setup as setup
+    calls = []
+
+    def capture(model, cache, revision):
+        calls.append((model, cache, revision))
+        return {}
+
+    monkeypatch.setattr(setup, "setup_model", capture)
+    assert main(["setup-model", "--model-id", model_id, "--cache-dir", str(tmp_path)]) == 0
+    assert calls == [(model_id, str(tmp_path), CHECKPOINTS[model_id].revision)]
 
 
 def test_unpinned_or_mismatched_snapshot_rejected(tmp_path):

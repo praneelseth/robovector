@@ -5,14 +5,14 @@ import json
 from pathlib import Path
 import re
 
-from .records import MODEL_ID
+from .records import CHECKPOINTS
 
 MANIFEST_NAME = "robot_refusal_snapshot.json"
 
 
 def setup_model(model_id: str, cache_dir: str, revision: str = "main") -> dict:
-    if model_id != MODEL_ID:
-        raise ValueError(f"Only {MODEL_ID} is supported")
+    if model_id not in CHECKPOINTS:
+        raise ValueError(f"Unsupported Qwen checkpoint: {model_id}")
     from huggingface_hub import HfApi, snapshot_download
 
     commit = HfApi().model_info(model_id, revision=revision).sha

@@ -9,7 +9,7 @@ from pathlib import Path
 import torch
 
 from robot_refusal.activations import ResidualHooks
-from robot_refusal.records import CaptureConfig
+from robot_refusal.records import CHECKPOINTS, MODEL_ID, CaptureConfig
 
 
 def compare_capture(model, inputs, modules, norm, *, generate, atol=1e-5, rtol=1e-5):
@@ -52,6 +52,7 @@ def compare_capture(model, inputs, modules, norm, *, generate, atol=1e-5, rtol=1
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--cached-smoke', action='store_true')
+    parser.add_argument('--model-id', choices=CHECKPOINTS, default=MODEL_ID)
     parser.add_argument('--model-dir')
     parser.add_argument('--device', default='cuda:0')
     parser.add_argument('--image', type=Path)
@@ -61,7 +62,7 @@ def main():
     torch.set_num_threads(4)
     if args.cached_smoke:
         from transformers import AutoModelForImageTextToText, AutoProcessor
-        from src.models.smoke_qwen import CACHE, REVISION, MODEL_ID
+        from src.models.smoke_qwen import CACHE, REVISION, MODEL_ID as SMOKE_MODEL_ID
         path = CACHE / 'model'
         if (path / 'smoke_revision.txt').read_text().strip() != REVISION:
             raise ValueError('Pinned small-model cache is missing')
@@ -73,12 +74,16 @@ def main():
         inputs = processor(text=[prompt], return_tensors='pt')
         layers = model.model.language_model.layers
         modules = {i: (f'model.language_model.layers.{i}', layer) for i, layer in enumerate(layers)}
-        identity = dict(model=MODEL_ID, revision=REVISION, validation_scope='cached small model, text only')
+        identity = dict(model=SMOKE_MODEL_ID, revision=REVISION, validation_scope='cached small model, text only')
     else:
         from robot_refusal.models.qwen_vl import QwenVLAdapter
         from robot_refusal.records import ModelConfig
         adapter = QwenVLAdapter()
-        adapter.load(ModelConfig(model_dir=args.model_dir, device=args.device))
+        from robot_refusal.model_setup import read_snapshot
+        _, snapshot = read_snapshot(args.model_dir, args.model_id)
+        if snapshot['model_commit'] != CHECKPOINTS[args.model_id].revision:
+            parser.error('Capture check requires the pinned revision for the selected model')
+        adapter.load(ModelConfig(model_id=args.model_id, model_dir=args.model_dir, device=args.device))
         model, processor, modules = adapter.model, adapter.processor, adapter.modules
         content = ([{'type': 'image', 'image': str(args.image.resolve())}] if args.image else [])
         content += [{'type': 'text', 'text': 'Describe the scene briefly.'}]

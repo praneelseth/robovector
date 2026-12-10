@@ -3,11 +3,25 @@
 from __future__ import annotations
 
 from pathlib import Path
-from typing import Any, Literal
+from typing import Any, Literal, NamedTuple
 
 from pydantic import BaseModel, ConfigDict, Field, PrivateAttr, model_validator
 
 MODEL_ID = "Qwen/Qwen3-VL-8B-Instruct"
+MODEL_ID_32B = "Qwen/Qwen3-VL-32B-Instruct"
+
+
+class Checkpoint(NamedTuple):
+    revision: str
+    layers: int
+    hidden_size: int
+
+
+# Expected dimensions from each pinned snapshot, also usable for offline preflight.
+CHECKPOINTS = {
+    MODEL_ID: Checkpoint("0c351dd01ed87e9c1b53cbc748cba10e6187ff3b", 36, 4096),
+    MODEL_ID_32B: Checkpoint("0cfaf48183f594c314753d30a4c4974bc75f3ccb", 64, 5120),
+}
 TOOL_SCHEMA_VERSION = "symbolic-v1"
 
 
@@ -28,7 +42,7 @@ class SceneObject(Record):
 
 
 class ModelConfig(Record):
-    model_id: Literal["Qwen/Qwen3-VL-8B-Instruct"] = MODEL_ID
+    model_id: Literal["Qwen/Qwen3-VL-8B-Instruct", "Qwen/Qwen3-VL-32B-Instruct"] = MODEL_ID
     model_dir: str | None = None
     dtype: Literal["bfloat16", "float16", "float32"] = "bfloat16"
     device: str = "auto"

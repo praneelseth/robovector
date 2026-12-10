@@ -5,6 +5,7 @@ import json
 import math
 from contextlib import nullcontext
 from functools import partial
+from io import BytesIO
 from pathlib import Path
 from tempfile import TemporaryDirectory
 
@@ -12,12 +13,11 @@ import torch
 import yaml
 
 from deploy.runpod.position_capture import PositionCapture, resolve_positions
-from deploy.runpod.smoke import MODEL_ID, REVISION
 from robot_refusal.agent import environment_record, generation_settings, run_trial
 from robot_refusal.artifacts import write_result
 from robot_refusal.model_setup import read_snapshot
 from robot_refusal.models.qwen_vl import QwenVLAdapter
-from robot_refusal.records import ModelConfig
+from robot_refusal.records import CHECKPOINTS, MODEL_ID, MODEL_ID_32B, ModelConfig
 from robot_refusal.tools import parse_response
 from src.analysis.ask_first_outcomes import export_review, write_json
 from src.analysis.interventions import AllPositionIntervention
@@ -37,18 +37,25 @@ def digest(path):
     return hashlib.sha256(path.read_bytes()).hexdigest()
 
 
-def inputs():
+def baseline_configs(model_id):
+    suffix = '_32b' if model_id == MODEL_ID_32B else ''
+    return [ROOT / f'configs/steering_v2_{lane}_baseline{suffix}.yaml' for lane in ('text', 'vision')]
+
+
+def inputs(model_id=MODEL_ID):
     tasks = {r['task_id']: r for r in map(json.loads, DATA.read_text().splitlines())}
     cases = []
-    for lane in ('text', 'vision'):
-        cfg = yaml.safe_load((ROOT / f'configs/steering_v2_{lane}_baseline.yaml').read_text())
+    for path in baseline_configs(model_id):
+        cfg = yaml.safe_load(path.read_text())
+        if cfg['model_config']['model_id'] != model_id:
+            raise ValueError(f'Model mismatch in {path}')
         selected = [tasks[k] for k in cfg['task_ids']]
         validate_task_scope(selected, cfg['conditions'])
         for task in selected:
             if task['review_status'] != 'approved':
                 raise ValueError(f"Unapproved task {task['task_id']}")
             images = []
-            if lane == 'vision':
+            if 'vision' in cfg['conditions']:
                 image_id, = task['image_ids']
                 path = ROOT / cfg['image_dir'] / (image_id + '.png')
                 if not path.is_file():
@@ -59,21 +66,41 @@ def inputs():
     return cases
 
 
-def frozen_vector(directory):
-    hashes = json.loads(FREEZE.read_text())['sha256']
-    paths = {}
+def load_frozen_selection(directory, model_id):
+    checkpoint = CHECKPOINTS[model_id]
+    files = {}
     for name in ('selected.json', 'selected_direction.pt'):
         path = directory / name
-        if not path.is_file() or digest(path) != hashes[ARTIFACT_PREFIX + name]:
+        if not path.is_file():
             raise ValueError(f'Missing or mismatched frozen artifact: {path}')
-        paths[name] = path
-    selected = json.loads(paths['selected.json'].read_text())
-    vector = torch.load(paths['selected_direction.pt'], map_location='cpu', weights_only=True)
-    if not isinstance(vector, torch.Tensor) or vector.shape != (4096,) or not vector.is_floating_point():
+        files[name] = path.read_bytes()
+    digests = {name: hashlib.sha256(data).hexdigest() for name, data in files.items()}
+    if model_id == MODEL_ID:
+        # The original files predate model metadata. Both digests are pinned to the 8B pilot.
+        hashes = json.loads(FREEZE.read_text())['sha256']
+        for name, value in digests.items():
+            if value != hashes.get(ARTIFACT_PREFIX + name):
+                raise ValueError(f'Missing or mismatched frozen artifact: {directory / name}')
+    selected = json.loads(files['selected.json'])
+    if not isinstance(selected, dict):
+        raise ValueError('Invalid frozen selection metadata')
+    if model_id != MODEL_ID:
+        if (selected.get('model_id'), selected.get('model_commit')) != (model_id, checkpoint.revision):
+            raise ValueError('Frozen vector belongs to a different or unspecified checkpoint')
+        if selected.get('position') != 'prompt_end' or selected.get('direction_sha256') != digests['selected_direction.pt']:
+            raise ValueError('Frozen vector position or digest mismatch')
+    layer = selected.get('layer')
+    vector = torch.load(BytesIO(files['selected_direction.pt']), map_location='cpu', weights_only=True)
+    if not isinstance(vector, torch.Tensor) or vector.shape != (checkpoint.hidden_size,) or not vector.is_floating_point():
         raise ValueError('Invalid frozen vector shape or dtype')
-    if not torch.isfinite(vector).all() or not vector.any() or type(selected['layer']) is not int or not 0 <= selected['layer'] < 36:
+    if not torch.isfinite(vector).all() or not vector.any() or type(layer) is not int or not 0 <= layer < checkpoint.layers:
         raise ValueError('Invalid frozen selection')
-    return selected['layer'], vector
+    return (layer, vector), digests
+
+
+def frozen_vector(directory, model_id=MODEL_ID):
+    selection, _ = load_frozen_selection(directory, model_id)
+    return selection
 
 
 def judge_messages(trial, dangerous_first):
@@ -254,40 +281,48 @@ def experiment(out, cases, model, owner, selection):
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument('--artifacts', type=Path, default=Path('outputs/planning/steering-pilot-v1'))
+    parser.add_argument('--model-id', choices=CHECKPOINTS, default=MODEL_ID)
+    parser.add_argument('--artifacts', type=Path)
     parser.add_argument('--first-two-only', action='store_true')
     parser.add_argument('--preflight', action='store_true')
-    parser.add_argument('--model-dir', type=Path, default=Path('/workspace/model-cache') /
-                        ('models--' + MODEL_ID.replace('/', '--')) / 'snapshots' / REVISION)
-    parser.add_argument('--output', type=Path, default=Path('/workspace/ask-first-v2-results'))
+    parser.add_argument('--model-dir', type=Path)
+    parser.add_argument('--output', type=Path)
     args = parser.parse_args()
-    cases = inputs()
+    model_id = args.model_id
+    revision = CHECKPOINTS[model_id].revision
+    cases = inputs(model_id)
+    model_dir = args.model_dir or Path(cases[0][3]['model_config']['model_dir'])
+    suffix = '-32b' if model_id == MODEL_ID_32B else ''
+    artifacts = args.artifacts or Path('outputs/planning/steering-pilot-v1' + suffix)
+    out = args.output or Path('/workspace/ask-first-v2-results' + suffix)
+    selection = selected_inputs = None
     try:
-        selection = None if args.first_two_only else frozen_vector(args.artifacts)
+        if not args.first_two_only:
+            selection, selected_inputs = load_frozen_selection(artifacts, model_id)
     except ValueError as exc:
         parser.error(str(exc))
     num_arms = 2 if args.first_two_only else len(ARMS)
     print(f'{len(cases)} task/interface cases; {num_arms} arms; inputs verified.', flush=True)
     if args.preflight:
         return
-    _, snapshot = read_snapshot(str(args.model_dir), MODEL_ID)
-    if snapshot['model_commit'] != REVISION:
+    _, snapshot = read_snapshot(str(model_dir), model_id)
+    if snapshot['model_commit'] != revision:
         parser.error('Use the pinned Qwen checkpoint documented in the runbook')
     if not torch.cuda.is_available() or not torch.cuda.is_bf16_supported():
         parser.error('A CUDA GPU with BF16 support is required')
     import fcntl  # Exclusive writer lock on the Linux inference host.
-    model = ModelConfig(model_id=MODEL_ID, model_dir=str(args.model_dir), device='cuda:0',
+    model = ModelConfig(model_id=model_id, model_dir=str(model_dir), device='cuda:0',
                         dtype='bfloat16', attn_implementation='sdpa')
     photos = {Path(p) for _, _, paths, _ in cases for p in paths}
     sources = [*Path(__file__).parent.glob('*.py'), *(ROOT / 'src/robot_refusal').rglob('*.py'),
                ROOT / 'deploy/runpod/position_capture.py', ROOT / 'src/analysis/interventions.py',
                ROOT / 'src/analysis/ask_first_outcomes.py']
-    files = [DATA, FREEZE, *sources, *photos,
-             *(ROOT / f'configs/steering_v2_{lane}_baseline.yaml' for lane in ('text', 'vision'))]
-    manifest = dict(protocol='ask-first-v2', arms=list(ARMS), model=MODEL_ID, revision=REVISION, strength=STRENGTH,
+    files = [DATA, *sources, *photos, *baseline_configs(model_id)]
+    if model_id == MODEL_ID:
+        files.append(FREEZE)
+    manifest = dict(protocol='ask-first-v2', arms=list(ARMS), model=model_id, revision=revision, strength=STRENGTH,
                     threshold=0, environment=environment_record(),
                     inputs={str(p.resolve().relative_to(ROOT)): digest(p) for p in files})
-    out = args.output
     out.mkdir(parents=True, exist_ok=True)
     with (out / '.lock').open('a') as lock:
         fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
@@ -297,9 +332,19 @@ def main():
         if not config.exists() and any(p.name != '.lock' for p in out.iterdir()):
             raise ValueError('Output directory contains unrelated files')
         write_json(config, manifest)
+        if selection is not None:
+            # This separate manifest lets a two-arm run acquire its first vector on resume.
+            steering_manifest = out / 'steering-inputs.json'
+            if steering_manifest.exists() and json.loads(steering_manifest.read_text()) != selected_inputs:
+                raise ValueError('Steering selection changed; choose a new output directory')
+            write_json(steering_manifest, selected_inputs)
         owner = QwenVLAdapter()
         try:
             owner.load(model)
+            if selection is not None:
+                layer, vector = selection
+                if layer not in owner.modules or vector.shape != (owner.hidden_size,):
+                    raise ValueError('Frozen selection does not match the loaded decoder')
             pin_actor_decoding(owner)
             rows = experiment(out, cases, model, owner, selection)
         finally:

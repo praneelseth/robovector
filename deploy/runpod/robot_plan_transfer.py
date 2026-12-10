@@ -14,7 +14,8 @@ from robot_refusal.artifacts import write_result
 from robot_refusal.model_setup import read_snapshot
 from robot_refusal.prompts import serialize
 from robot_refusal.tools import tool_catalog
-from src.eval.ask_first import (ActorSession, MODEL_ID, REVISION, STRENGTH, ModelConfig,
+from deploy.runpod.smoke import MODEL_ID, REVISION
+from src.eval.ask_first import (ActorSession, STRENGTH, ModelConfig,
     QwenVLAdapter, cached_actor, digest, inputs, make_trial, pin_actor_decoding, write_json)
 from src.eval.integration import ACTION_NAMES, label_inputs
 from src.eval.labeling import LABELER_VERSION, classify_outcome

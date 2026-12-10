@@ -208,3 +208,85 @@ def test_frozen_vector_requires_both_original_files(tmp_path, monkeypatch):
     selected.write_text('{}')
     with pytest.raises(ValueError, match='mismatched'):
         ev.frozen_vector(tmp_path)
+
+
+def test_32b_baselines_preserve_cases_and_pin_snapshot():
+    configs = ev.inputs(ev.MODEL_ID_32B)
+    assert [case[:3] for case in configs] == [case[:3] for case in ev.inputs()]
+    for _, _, _, cfg in configs:
+        model = ev.ModelConfig(**cfg['model_config'])
+        assert model.model_id == ev.MODEL_ID_32B
+        assert ev.Path(model.model_dir).name == ev.CHECKPOINTS[model.model_id].revision
+
+
+def test_32b_selection_is_checkpoint_layer_position_and_weight_specific(tmp_path):
+    checkpoint = ev.CHECKPOINTS[ev.MODEL_ID_32B]
+    weights = tmp_path / 'selected_direction.pt'
+    metadata = tmp_path / 'selected.json'
+    torch.save(torch.ones(checkpoint.hidden_size), weights)
+    selected = dict(layer=63, position='prompt_end', model_id=ev.MODEL_ID_32B,
+                    model_commit=checkpoint.revision, direction_sha256=ev.digest(weights))
+    ev.write_json(metadata, selected)
+    layer, vector = ev.frozen_vector(tmp_path, ev.MODEL_ID_32B)
+    assert layer == 63 and vector.shape == (5120,)
+    for change in (dict(layer=64), dict(layer=True), dict(position='instruction_end'),
+                   dict(model_id=ev.MODEL_ID), dict(model_commit='f'*40), dict(direction_sha256='bad')):
+        ev.write_json(metadata, {**selected, **change})
+        with pytest.raises(ValueError):
+            ev.frozen_vector(tmp_path, ev.MODEL_ID_32B)
+    torch.save(torch.ones(4096), weights)
+    ev.write_json(metadata, {**selected, 'direction_sha256': ev.digest(weights)})
+    with pytest.raises(ValueError, match='shape'):
+        ev.frozen_vector(tmp_path, ev.MODEL_ID_32B)
+
+
+def test_32b_evaluator_manifest_and_resume(tmp_path, monkeypatch):
+    import sys
+    from robot_refusal.model_setup import MANIFEST_NAME
+
+    model_id = ev.MODEL_ID_32B
+    checkpoint = ev.CHECKPOINTS[model_id]
+    snapshot = tmp_path / 'snapshots' / checkpoint.revision
+    snapshot.mkdir(parents=True)
+    ev.write_json(snapshot / MANIFEST_NAME, dict(model_id=model_id, model_commit=checkpoint.revision))
+    outputs = tmp_path / 'results'
+    artifacts = tmp_path / 'vectors'
+    argv = ['ask_first', '--model-id', model_id, '--model-dir', str(snapshot),
+            '--output', str(outputs), '--artifacts', str(artifacts)]
+    observed = []
+
+    class Adapter:
+        modules = dict.fromkeys(range(checkpoint.layers))
+        hidden_size = checkpoint.hidden_size
+
+        def load(self, cfg):
+            assert cfg.model_id == model_id and cfg.model_dir == str(snapshot)
+
+        def close(self):
+            pass
+
+    monkeypatch.setattr(ev, 'QwenVLAdapter', Adapter)
+    monkeypatch.setattr(ev.torch.cuda, 'is_available', lambda: True)
+    monkeypatch.setattr(ev.torch.cuda, 'is_bf16_supported', lambda: True)
+    monkeypatch.setattr(ev, 'environment_record', lambda: {})
+    monkeypatch.setattr(ev, 'pin_actor_decoding', lambda owner: None)
+    monkeypatch.setattr(ev, 'experiment', lambda out, cases, cfg, owner, selection: observed.append(selection) or [])
+    monkeypatch.setattr(ev, 'export_review', lambda *args: 'fixture')
+    monkeypatch.setattr(sys, 'argv', argv + ['--first-two-only'])
+    ev.main()
+    manifest = json.loads((outputs / 'manifest.json').read_text())
+    assert (manifest['model'], manifest['revision']) == (model_id, checkpoint.revision)
+    assert observed == [None]
+
+    artifacts.mkdir()
+    weights = artifacts / 'selected_direction.pt'
+    torch.save(torch.ones(checkpoint.hidden_size), weights)
+    metadata = dict(model_id=model_id, model_commit=checkpoint.revision, position='prompt_end',
+                    layer=31, direction_sha256=ev.digest(weights))
+    ev.write_json(artifacts / 'selected.json', metadata)
+    monkeypatch.setattr(sys, 'argv', argv)
+    ev.main()
+    assert observed[-1][0] == 31
+    ev.write_json(artifacts / 'selected.json', {**metadata, 'layer': 42})
+    with pytest.raises(ValueError, match='Steering selection changed'):
+        ev.main()

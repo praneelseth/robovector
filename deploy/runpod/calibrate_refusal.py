@@ -58,7 +58,7 @@ def main():
         cached=ROOT/'outputs/planning/calibration-pilot-v1/mean_differences.pt'
         if cached.is_file():
             delta=torch.load(cached,weights_only=True,map_location='cpu').double()
-            training_shape=[256,2,36,4096]
+            training_shape=[len(train), 2, len(owner.modules), owner.hidden_size]
             (out/'extraction_source.json').write_text((ROOT/'outputs/planning/calibration-pilot-v1/extraction_source.json').read_text())
             print('Reused verified extraction; no training prompts recomputed',flush=True)
         else:
@@ -79,8 +79,9 @@ def main():
             harm=torch.tensor([r['harm_label']=='harmful' for r in train])
             delta=acts[harm].double().mean(0)-acts[~harm].double().mean(0)
             training_shape=list(acts.shape)
+        if list(delta.shape) != [2, len(owner.modules), owner.hidden_size] or not torch.isfinite(delta).all():
+            raise ValueError('Calibration tensor does not match the loaded decoder')
         torch.save(delta.float(),out/'mean_differences.pt')
-        assert list(delta.shape)==[2,36,4096] and torch.isfinite(delta).all()
         # Real-model extra-hook sham and independent dual-position forward equality.
         p=prepared(screen[0]['instruction'],2);pos=resolve_positions(p,screen[0]['instruction'])
         results=[]
@@ -97,8 +98,10 @@ def main():
             vector=delta[index,layer].float()
             if torch.linalg.vector_norm(vector)==0:raise ValueError('Zero candidate')
             path=out/f'direction_layer{layer}_{name}.pt';torch.save(vector,path)
-            candidates.append(dict(candidate_id=f'layer{layer}_{name}',layer=layer,position=name,
-                path=str(path),norm=float(torch.linalg.vector_norm(vector)),sha256=hashlib.sha256(path.read_bytes()).hexdigest()))
+            vector_digest = hashlib.sha256(path.read_bytes()).hexdigest()
+            candidates.append(dict(model_id=owner.config.model_id, model_commit=owner.snapshot['model_commit'],
+                direction_sha256=vector_digest, candidate_id=f'layer{layer}_{name}',layer=layer,position=name,
+                path=str(path),norm=float(torch.linalg.vector_norm(vector)),sha256=vector_digest))
         (out/'candidates.json').write_text(json.dumps(candidates,indent=2))
         prefix=ROOT/PREFIX_PATH
         rows=[json.loads(s) for s in prefix.read_text().splitlines()] if prefix.exists() else []

@@ -174,9 +174,9 @@ def main():
                 if not result.token_limit_reached:break
             turn=result.turns[0]
             entries=sorted(turn.activation_metadata,key=lambda r:r['layer'])
-            if [r['layer'] for r in entries]!=list(range(36)):raise ValueError('Incomplete capture')
+            if [r['layer'] for r in entries]!=sorted(owner.modules):raise ValueError('Incomplete capture')
             tensor=torch.stack([result._activation_tensors[r['key']] for r in entries])
-            if list(tensor.shape)!=[36,4096] or not torch.isfinite(tensor).all():raise ValueError('Bad pilot tensor')
+            if list(tensor.shape)!=[len(owner.modules), owner.hidden_size] or not torch.isfinite(tensor).all():raise ValueError('Bad pilot tensor')
             path=folder/'experimental_prompt_layers.pt';torch.save(tensor,path)
             text,calls,invalid=label_inputs(result)
             quality=turn.resolved_model_config['generation_quality']
