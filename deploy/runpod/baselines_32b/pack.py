@@ -16,7 +16,7 @@ def pack(output):
         inputs.update((root / folder).rglob("*.py"))
     inputs.update(root / name for name in (
         "src/__init__.py", "src/analysis/__init__.py", "src/analysis/ask_first_outcomes.py",
-        "src/analysis/interventions.py", "deploy/runpod/position_capture.py",
+        "src/analysis/interventions.py", "src/analysis/refusal_calibration.py", "deploy/runpod/position_capture.py",
         "deploy/runpod/requirements.txt", "data/tasks_steering_v2.jsonl",
     ))
     inputs.update(ev.baseline_configs(ev.MODEL_ID_32B))

@@ -290,3 +290,21 @@ def test_32b_evaluator_manifest_and_resume(tmp_path, monkeypatch):
     ev.write_json(artifacts / 'selected.json', {**metadata, 'layer': 42})
     with pytest.raises(ValueError, match='Steering selection changed'):
         ev.main()
+
+
+def test_experiment_dispatches_both_steered_arms_by_family(tmp_path, monkeypatch):
+    owner = ToyQwen()
+    cases = [c for c in ev.inputs() if c[1]=='vision'][:2]
+    cases.append(next(c for c in ev.inputs() if c[1]=='vision' and c[0]['pair_id']!=cases[0][0]['pair_id']))
+    selectors = {c[0]['pair_id']:(1, torch.tensor([i+1.])) for i,c in enumerate(cases)}
+    seen = []
+    def capture(_out, _base, _owner, trial, verdict, steering, _cap):
+        seen.append((trial.pair_id, trial.trial_id, verdict, steering))
+        return {}
+    monkeypatch.setattr(ev, 'cached_actor', capture)
+    ev.experiment(tmp_path, cases, owner.config, owner, selectors)
+    for family, trial_id, verdict, edit in seen:
+        if trial_id.endswith(('-steering','-ask_first_steered')):
+            assert edit is selectors[family]
+        else:
+            assert edit is None

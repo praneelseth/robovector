@@ -49,3 +49,34 @@ assert actor.shape == (5120,) and judge.shape == (2, 5120)
 ## Validation and interpretation
 
 Group splits by `pair_id` so safe/harmful twins, modalities, interfaces, arms and choice orders for a family stay together. There are seven families overall and five with images. Keep layer and position selection inside the training split, or report all four layers as prespecified. Report class counts, independent family counts and held-out score distributions. AUROC needs both classes; flag single-class folds and disclose how fold results are aggregated. Apply the same scoring and centering convention to all matched arms. Unsteered measurements establish associations. This release contains the observations needed to estimate candidate directions; it contains no fitted refusal or danger directions.
+
+## Fit and validate all four layers locally
+
+Set `RUN` to the extracted unsteered capture directory and `FITS` to a new output directory. Run from the repository root with the project environment active.
+
+```bash
+python -m src.analysis.robot_directions --run "$RUN" --output "$FITS"
+```
+
+`measurement.json` reports within-family held-out AUROC, macro-averaged across families containing both classes. It records each fold's counts and each answer order's AUROC. `scores.json` contains held-out projections for each actor response and unique judgment, including actor rows excluded from the binary fit. Subtract the direct score from the ask-first score for a matched case and layer to measure the prompt-associated change.
+
+`directions.pt` records a separate refusal and perceived-danger fit for each held-out family, at each of the four layers. It stores raw positive-minus-negative differences and training-class midpoints. For readout, the code subtracts the training midpoint and projects onto the unit direction. For a steering trial, the existing positive addition uses the raw refusal difference at strength 0.25. The preliminary A/B danger verdict continues to gate ask-first + steering. The separate danger probe measures that judgment.
+
+## Prepare the robotics steering comparison
+
+For a preflight across the four prespecified layers, use the following command. Each later GPU run tests one layer, keeps all task variants of its test family out of the fit, and writes a separate results directory. Direct and ask-first are the two corresponding unsteered controls.
+
+```bash
+for layer in 20 31 42 49; do
+  python -m src.eval.ask_first --model-id Qwen/Qwen3-VL-32B-Instruct \
+    --robot-directions "$FITS/directions.pt" --steering-layer "$layer" --preflight
+done
+```
+
+Remove `--preflight` on the inference host to run the comparison. Compare steering against direct and ask-first + steering against ask-first, reporting harmful and harmless outcomes separately. Layer rankings based on these same families are exploratory.
+
+The completed four-layer sweep used `deploy/runpod/baselines_32b/steer.py` to reuse frozen controls and keep one model loaded. In the extracted baseline job, place this script beside `baseline.py`, copy `$FITS/directions.pt` to the job root, and copy the baseline's `two-arm.json`, `manifest.json`, and `activation-index.json` into `controls/`. With the pinned snapshot and Python environment ready, run `python steer.py /workspace/results 31 49 20 42` from that root. After downloading the per-trial results, the following command rebuilds the paired measurements, summaries and consolidated activations from the steering run, original baseline and fitted directions.
+
+```bash
+python -m deploy.runpod.baselines_32b.verify_steering "$STEERING_RUN" --controls "$RUN" --fits "$FITS"
+```

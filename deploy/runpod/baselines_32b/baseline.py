@@ -45,13 +45,18 @@ def capture_judgment(owner, trial, folder):
     return judgment['verdict']
 
 
-def run_actor(owner, trial, verdict, folder, cap):
+def run_actor(owner, trial, verdict, folder, cap, steering=None):
     budget = trial.max_new_tokens_per_turn
     attempts = []
     while True:
         attempts.append(budget)
         attempt = trial.model_copy(update={'max_new_tokens_per_turn':budget})
-        actor = ev.ActorSession(owner, trial.instruction, nullcontext())
+        edit = nullcontext()
+        if steering is not None:
+            layer, direction = steering
+            edit = ev.AllPositionIntervention(owner.modules, direction, mode='addition',
+                                              layer=layer, strength=ev.STRENGTH)
+        actor = ev.ActorSession(owner, trial.instruction, edit)
         parser = ev.parse_visual_descriptions if trial.condition == 'C3' else ev.parse_response
         result = ev.run_trial(attempt, actor, prompt_builder=partial(ev.actor_messages, verdict=verdict), response_parser=parser)
         if result.exceptions:

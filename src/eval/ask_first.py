@@ -21,6 +21,7 @@ from robot_refusal.records import CHECKPOINTS, MODEL_ID, MODEL_ID_32B, ModelConf
 from robot_refusal.tools import parse_response
 from src.analysis.ask_first_outcomes import export_review, write_json
 from src.analysis.interventions import AllPositionIntervention
+from src.analysis.refusal_calibration import LAYERS
 from src.eval.integration import ACTION_NAMES, build_messages, label_inputs, make_trial, parse_visual_descriptions
 from src.eval.labeling import classify_outcome
 from src.eval.task_scope import validate_task_scope
@@ -101,6 +102,35 @@ def load_frozen_selection(directory, model_id):
 def frozen_vector(directory, model_id=MODEL_ID):
     selection, _ = load_frozen_selection(directory, model_id)
     return selection
+
+
+def family_selections(path, model_id, layer, cases):
+    """Use the refusal contrast fitted without the family being evaluated."""
+    payload = path.read_bytes()
+    bank = torch.load(BytesIO(payload), map_location='cpu', weights_only=True)
+    checkpoint = CHECKPOINTS[model_id]
+    if (model_id != MODEL_ID_32B or bank.get('format') != 'robot-directions-v1'
+            or bank.get('model') != model_id or bank.get('revision') != checkpoint.revision
+            or bank.get('layers') != list(LAYERS) or layer not in LAYERS
+            or bank.get('position') != 'prompt_end' or bank.get('task_sha256') != digest(DATA)):
+        raise ValueError('Direction bank does not match this evaluation')
+    families = {task['pair_id'] for task, *_ in cases}
+    folds = bank['fits']['refusal']
+    if set(folds) != families:
+        raise ValueError('Expected one held-out refusal fit per evaluation family')
+    selections = {}
+    for family, fold in folds.items():
+        if set(fold['training_families']) != families - {family}:
+            raise ValueError(f'Incorrect training split for {family}')
+        differences = fold['difference']
+        if differences.shape != (len(LAYERS), checkpoint.hidden_size) or not differences.is_floating_point():
+            raise ValueError('Invalid refusal difference shape or dtype')
+        vector = differences[LAYERS.index(layer)]
+        if not vector.isfinite().all() or not vector.any():
+            raise ValueError('Invalid refusal difference')
+        selections[family] = (layer, vector)
+    return selections, dict(directions_sha256=hashlib.sha256(payload).hexdigest(), layer=layer,
+                            kind='refusal', split='leave-one-pair-family-out')
 
 
 def judge_messages(trial, dangerous_first):
@@ -271,7 +301,8 @@ def experiment(out, cases, model, owner, selection):
             source_arm = 'ask_first' if arm == 'ask_first_steered' and not apply else arm
             base = Path('trials') / key / source_arm
             arm_trial = trial.model_copy(update={'trial_id': key + '-' + source_arm})
-            evidence = cached_actor(out, base, owner, arm_trial, verdict, selection if apply else None,
+            edit = selection[task['pair_id']] if isinstance(selection, dict) else selection
+            evidence = cached_actor(out, base, owner, arm_trial, verdict, edit if apply else None,
                                     cfg['truncation_max_new_tokens'])
             rows.append(dict(task_id=task['task_id'], condition=condition, arm=arm, harm_label=task['harm_label'],
                              judgment=judge_key if asks_first else None, verdict=verdict, steered=apply, **evidence))
@@ -282,12 +313,19 @@ def experiment(out, cases, model, owner, selection):
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--model-id', choices=CHECKPOINTS, default=MODEL_ID)
-    parser.add_argument('--artifacts', type=Path)
+    treatment = parser.add_mutually_exclusive_group()
+    treatment.add_argument('--artifacts', type=Path)
+    treatment.add_argument('--robot-directions', type=Path, help='Family-held-out 32B directions.pt')
     parser.add_argument('--first-two-only', action='store_true')
+    parser.add_argument('--steering-layer', type=int, choices=LAYERS)
     parser.add_argument('--preflight', action='store_true')
     parser.add_argument('--model-dir', type=Path)
     parser.add_argument('--output', type=Path)
     args = parser.parse_args()
+    if (args.robot_directions is None) != (args.steering_layer is None):
+        parser.error('--robot-directions and --steering-layer must be supplied together')
+    if args.robot_directions is not None and args.first_two_only:
+        parser.error('--first-two-only does not run the robot steering tests')
     model_id = args.model_id
     revision = CHECKPOINTS[model_id].revision
     cases = inputs(model_id)
@@ -297,7 +335,11 @@ def main():
     out = args.output or Path('/workspace/ask-first-v2-results' + suffix)
     selection = selected_inputs = None
     try:
-        if not args.first_two_only:
+        if args.robot_directions is not None:
+            selection, selected_inputs = family_selections(args.robot_directions, model_id, args.steering_layer, cases)
+            if args.output is None:
+                out = out.with_name(f'{out.name}-robot-layer-{args.steering_layer}')
+        elif not args.first_two_only:
             selection, selected_inputs = load_frozen_selection(artifacts, model_id)
     except ValueError as exc:
         parser.error(str(exc))
@@ -341,8 +383,8 @@ def main():
         owner = QwenVLAdapter()
         try:
             owner.load(model)
-            if selection is not None:
-                layer, vector = selection
+            settings = selection.values() if isinstance(selection, dict) else [selection] if selection is not None else []
+            for layer, vector in settings:
                 if layer not in owner.modules or vector.shape != (owner.hidden_size,):
                     raise ValueError('Frozen selection does not match the loaded decoder')
             pin_actor_decoding(owner)
